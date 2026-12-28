@@ -1,7 +1,7 @@
 import os
 import requests
 from datetime import datetime
-from crewai import Agent, Crew, Task, Process
+from crewai import LLM, Agent, Crew, Task, Process
 from crewai.tools import BaseTool
 
 from langchain_core.output_parsers import StrOutputParser
@@ -41,6 +41,23 @@ def test_model(model_name):
         else:
             print(f"⚠️ Error testing model '{model_name}': {e}")
         return False
+
+class LocalChatLLM(LLM):
+    """
+    CrewAI model that never leaves the assistant with the last word.
+
+    CrewAI adds its feedback on an unusable reply as an assistant message. A
+    local model then treats its turn as finished and replies with nothing.
+    """
+
+    def call(self, messages, *args, **kwargs):
+        if isinstance(messages, list) and messages and messages[-1]["role"] == "assistant":
+            messages = [
+                *messages,
+                {"role": "user", "content": "Continue. Reply in the required format."},
+            ]
+        return super().call(messages, *args, **kwargs)
+
 
 # Custom tools by extending BaseTool from CrewAI
 class SearchPatentsTool(BaseTool):
@@ -148,11 +165,12 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
 
     print("Model found and tested successfully.")
 
-    # Fixing the model format by adding the 'ollama/' prefix
-    if not model_name.startswith("ollama/"):
-        model_name = f"ollama/{model_name}"
+    # CrewAI picks the LiteLLM provider from the prefix. "ollama_chat/" is used
+    # because "ollama/" crashes when the last message is from the assistant.
+    model_name = model_name.removeprefix("ollama/").removeprefix("ollama_chat/")
+    model_name = f"ollama_chat/{model_name}"
 
-    llm = OllamaLLM(model=model_name, temperature=0.2)
+    llm = LocalChatLLM(model=model_name, temperature=0.2)
 
     # Creating tools using CrewAI's BaseTool subclasses
     tools = [
