@@ -123,3 +123,22 @@ def test_limit_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("SERPAPI_MAX_CALLS", "4")
 
     assert FetchPatentsTool().calls_left == 4
+
+
+def test_one_fetch_leaves_part_of_the_run_limit_for_other_topics(world):
+    api, index, folder = world
+    tool = FetchPatentsTool(calls_left=6)
+
+    added, error = tool.fetch("anode")
+
+    assert added == ["P2", "P3"] and error is None
+    assert len(api.calls) == 3 and tool.calls_left == 3
+    assert tool.available()
+
+
+@pytest.mark.parametrize("calls_left, key", [(1, True), (6, False)])
+def test_fetching_is_unavailable_without_calls_or_a_key(world, monkeypatch, calls_left, key):
+    if not key:
+        monkeypatch.delenv("SERP_API_KEY")
+
+    assert not FetchPatentsTool(calls_left=calls_left).available()

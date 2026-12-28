@@ -40,13 +40,15 @@ class Model:
 def run(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
     monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    monkeypatch.delenv("SERP_API_KEY", raising=False)
+    monkeypatch.setattr(patent_crew, "load_dotenv", lambda: None)
     found = hit(ID)
     found["_source"].update(patent_id=ID, abstract=ABSTRACT)
     monkeypatch.setattr(patent_crew, "search_patents", lambda *a, **k: ([found], None))
     monkeypatch.setattr(patent_crew, "trend_report", lambda topics=(): "Counts from 1 patents.")
 
-    def start(forecasts):
-        model = Model(forecasts)
+    def start(forecasts, model_class=Model):
+        model = model_class(forecasts)
         monkeypatch.setattr(litellm, "completion", model)
         report = patent_crew.run_patent_analysis("Lithium Battery", save_dir=tmp_path)
         trace_file = next(tmp_path.glob("*_trace.json"))
@@ -92,3 +94,33 @@ def test_without_evidence_nothing_is_forecast(run, monkeypatch):
     report, trace, model, folder = run([])
 
     assert "No relevant patents" in report and trace["checks"] == []
+
+
+def test_a_weak_topic_is_filled_by_fetching_and_the_report_says_so(run, monkeypatch):
+    indexed = []
+
+    def search(*args, **kwargs):
+        return list(indexed), None
+
+    def fetch(query, max_calls):
+        found = hit(ID)
+        found["_source"].update(patent_id=ID, abstract=ABSTRACT)
+        indexed.append(found)
+        return [ID], 2, None
+
+    class Fetching(Model):
+        def __call__(self, **params):
+            prompt = "\n".join(str(m["content"]) for m in params["messages"])
+            if "Which results are really about" in prompt and not indexed:
+                text = json.dumps({"relevant": [], "action": "fetch", "new_query": ""})
+                return litellm.ModelResponse(choices=[{"message": {"role": "assistant", "content": text}}])
+            return super().__call__(**params)
+
+    monkeypatch.setenv("SERP_API_KEY", "not-a-real-key")
+    monkeypatch.setattr(patent_crew, "search_patents", search)
+    monkeypatch.setattr(patent_crew, "fetch_patents", fetch)
+
+    report, trace, model, folder = run(["Capacity of 80%."], model_class=Fetching)
+
+    assert trace["fetched"] == [ID]
+    assert "downloaded during this run: " + ID in report

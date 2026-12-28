@@ -154,6 +154,10 @@ class AnalyzePatentTrendsTool(BaseTool):
             return f"Error analyzing trends: {str(e)}"
 
 
+# One search and up to two patents, so that one topic cannot use the whole limit.
+CALLS_PER_FETCH = 3
+
+
 class FetchPatentsTool(BaseTool):
     name: str = "fetch_more_patents"
     description: str = (
@@ -163,14 +167,26 @@ class FetchPatentsTool(BaseTool):
     )
     # SerpApi calls left in this run.
     calls_left: int = Field(default_factory=lambda: int(os.getenv("SERPAPI_MAX_CALLS", "6")))
+    # Patents added during this run.
+    downloaded: list = Field(default_factory=list)
+
+    def available(self):
+        """Whether a fetch can add anything: one search and one patent at least."""
+        return self.calls_left >= 2 and bool(os.getenv("SERP_API_KEY"))
+
+    def fetch(self, query):
+        """Returns (added patent IDs, error message or None)."""
+        added, calls, error = fetch_patents(query, min(self.calls_left, CALLS_PER_FETCH))
+        self.calls_left -= calls
+        self.downloaded += added
+        return added, error
 
     def _run(self, query: str = None) -> str:
         if not query:
             return "Error: No query provided to fetch_more_patents."
         if self.calls_left < 2:
             return "The download limit for this run is reached. Work with the patents already found."
-        added, calls, error = fetch_patents(query, self.calls_left)
-        self.calls_left -= calls
+        added, error = self.fetch(query)
         if error:
             return f"Error fetching patents: {error}"
         if not added:
@@ -236,13 +252,13 @@ def create_llm(model_name):
     return LocalChatLLM(model=prepare_ollama_model(model_name), temperature=0.2)
 
 
-def build_agents(llm, research_area, retrieved=None):
+def build_agents(llm, research_area, retrieved=None, fetch_more=None):
     """The four agents. Each gets only the tools its job needs."""
     keyword_search = KeywordSearchTool(retrieved=retrieved)
     semantic_search = SemanticSearchTool(retrieved=retrieved)
     hybrid_search_tool = HybridSearchTool(retrieved=retrieved)
     trends = AnalyzePatentTrendsTool(retrieved=retrieved)
-    fetch_more = FetchPatentsTool()
+    fetch_more = fetch_more or FetchPatentsTool()
 
     def agent(role, goal, backstory, tools):
         return Agent(role=role, goal=goal, backstory=backstory, tools=tools, llm=llm,
@@ -372,10 +388,13 @@ def run_patent_analysis(research_area, model_name="llama2:latest",
              "checks": [], "verified": False}
     retrieved = Retrieved()
     check = ForecastCheck(lambda: (retrieved.patents, retrieved.data()))
+    fetcher = None
     try:
         llm = create_llm(model_name)
         trace["model"] = llm.model
-        agents = build_agents(llm, research_area, retrieved)
+        # One tool for the search loop and the retriever: they share the limit.
+        fetcher = FetchPatentsTool()
+        agents = build_agents(llm, research_area, retrieved, fetcher)
 
         plan = create_planning_crew(agents, research_area).kickoff()
         topics = sub_technologies(plan.raw, research_area)
@@ -385,6 +404,7 @@ def run_patent_analysis(research_area, model_name="llama2:latest",
             topics,
             lambda query: search_patents("hybrid", query, 8)[0],
             lambda prompt: llm.call([{"role": "user", "content": prompt}]),
+            fetcher=fetcher,
         )
         trace["searches"], trace["weak_topics"] = findings.log, findings.weak_topics
 
@@ -399,7 +419,8 @@ def run_patent_analysis(research_area, model_name="llama2:latest",
             retrieved.add_note(counts)
             create_analysis_crew(agents, research_area, evidence_list(findings.patents),
                                  counts, check).kickoff()
-            report = render_report(research_area, check, findings.weak_topics, counts)
+            report = render_report(research_area, check, findings.weak_topics, counts,
+                                   fetcher.downloaded)
     except Exception as e:
         report = (
             f"Analysis failed: {str(e)}\n\nTroubleshooting tips:\n"
@@ -410,6 +431,7 @@ def run_patent_analysis(research_area, model_name="llama2:latest",
         trace["error"] = str(e)
 
     trace["checks"], trace["verified"] = check.history, check.verified
+    trace["fetched"] = fetcher.downloaded if fetcher else []
     trace["retrieved"] = sorted(str(i) for i in retrieved.patents)
     folder = Path(save_dir)
     folder.mkdir(parents=True, exist_ok=True)

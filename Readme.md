@@ -13,8 +13,8 @@ Search runs on your own machine with OpenSearch in Docker and embeddings through
 - **Three ways to search** a patent index: keyword, semantic (vector) and hybrid (both together).
 - **Four-agent analysis** with CrewAI: a research plan, patent retrieval, trend analysis and an innovation forecast for a research area you type in, for example "Lithium Battery".
 - **Trend counts:** patents per year, per company, per CPC code and per sub-topic, counted by OpenSearch and not by a model.
-- **Fetching during a run:** the retriever can download a few more patents when the index has too few, within a call limit.
-- **Re-searching weak topics:** each sub-technology is searched up to three times, with a rewritten query while fewer than three relevant patents are found.
+- **Fetching during a run:** when a topic stays weak, the run can download a few more patents, within a call limit.
+- **Re-searching weak topics:** each sub-technology is searched up to three times, with a rewritten query while fewer than three relevant patents are found, or new patents are downloaded.
 - **Checked forecast:** structured output (technology, reasoning, evidence patent IDs, confidence), checked against what was retrieved.
 - **Run trace:** every run saves its report and a JSON trace of searches and checks in `outputs/patent_analysis/`.
 - **Step-by-step exploration:** repeats a keyword search, adding the top result's title to the query each round.
@@ -41,7 +41,8 @@ flowchart LR
     S --> K{Check}
     K -->|problems, at most twice| S
     K --> G[Report + trace]
-    A -->|patent_fetcher.py, capped| C
+    R -->|patent_fetcher.py, capped| A
+    A -->|new patents| C
 ```
 
 1. `information_collector.py` fetches patent records and citations from SerpAPI and saves them as JSON.
@@ -49,7 +50,7 @@ flowchart LR
 3. `patent_search_tools.py` provides keyword, semantic and hybrid search for the apps and the agents. Hybrid search runs both and merges the two lists by rank.
 4. `patent_crew.py` runs the analysis:
    - The director lists up to four sub-technologies.
-   - `research.py` searches each one. The model picks the relevant results and, while there are fewer than three, rewrites the query, for at most three rounds. Topics still short are reported as weak evidence.
+   - `research.py` searches each one, for at most three rounds. The model picks the relevant results and, while there are fewer than three, chooses to rewrite the query, fetch new patents or stop. If a rewritten query turns up nothing new, the code fetches even if the model did not ask (the model tested rarely does). Topics still short are reported as weak evidence.
    - The retriever, analyst and forecaster work from that evidence and the computed counts.
    - `review.py` checks the forecast: valid structure, every cited patent ID retrieved, and every figure present in the retrieved data (years of the forecast window excepted). A failing forecast goes back at most twice; after that the report is marked **not fully verified**.
 
@@ -116,7 +117,7 @@ Optional settings for the same file:
 |---|---|
 | `AGENT_MODEL` | Runs the agents on a hosted model, for example `gemini/gemini-3.5-flash-lite`. Without it they use the Ollama model you pick. |
 | `GEMINI_API_KEY` | Needed when `AGENT_MODEL` is a Gemini model. |
-| `SERPAPI_MAX_CALLS` | The most SerpAPI calls one analysis run may make to fetch patents. Default 6. |
+| `SERPAPI_MAX_CALLS` | The most SerpAPI calls one analysis run may make to fetch patents. Default 6, and at most 3 per fetch. Set 0 to turn fetching off. |
 
 With a hosted model, prompts that contain patent text are sent to that provider. Ollama still has to be running. Groq models have not been tried.
 
@@ -136,7 +137,8 @@ Notes:
 - Company names are grouped by dropping legal endings ("Co Ltd", "GmbH") and "Hong Kong". Other spellings of one company are counted separately.
 - A sub-topic counts a patent only if its abstract contains all the words of the topic.
 - The figure check compares numbers as written. It cannot tell whether a number that does appear in the data is used correctly, and claims without numbers, such as "filings are accelerating", pass.
-- The fetch tool takes the results in the order Google Patents returns them, so some may be off topic, and it does not limit them by date. What it downloads is saved in `results/`.
+- With `SERP_API_KEY` set, an analysis run can spend SerpAPI calls and add patents to your index and `results/`. The report and trace list what was downloaded.
+- Fetching takes the results in the order Google Patents returns them, so some may be off topic, and it does not limit them by date. What it downloads is saved in `results/`.
 - On Windows, `ingestion.py` fails with `UnicodeEncodeError` if its output is redirected to a file. Set `$env:PYTHONIOENCODING = "utf-8"` first. A normal terminal is fine.
 - OpenSearch is expected on `localhost:9200` and Ollama on `localhost:11434`. The compose file turns OpenSearch security off, so keep it on your own machine.
 - The apps suggest `llama2:latest` by default. Enter `llama3.2:3b`, or another model you have pulled.
@@ -195,10 +197,10 @@ streamlit_app.py         Streamlit app
 patent_analyzer_app.py   Older CLI menu (its embedding status check fails on a wrong import)
 patent_crew.py           Agents, tasks and the CrewAI pipeline
 patent_search_tools.py   Keyword, semantic, hybrid and query-expansion search
-research.py              Search loop that rewrites weak queries
+research.py              Search loop that rewrites weak queries or fetches patents
 review.py                Forecast check and report
 patent_trends.py         Trend counts with OpenSearch aggregations
-patent_fetcher.py        Capped SerpAPI fetch used by the agents
+patent_fetcher.py        Capped SerpAPI fetch used during a run
 information_collector.py Fetches patents and citations from SerpAPI
 ingestion.py             Embeds abstracts and indexes them in OpenSearch
 opensearch_client.py     Connection and index mapping
