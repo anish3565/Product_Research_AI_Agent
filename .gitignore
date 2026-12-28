@@ -8,3 +8,9 @@ results/
 files/
 output/
 outputs/
+# Logs
+*.log
+
+# Local tool settings
+CLAUDE.md
+.claude/
