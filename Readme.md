@@ -167,6 +167,26 @@ The output is shortened: scores, abstracts and the other four results are left o
 
 ---
 
+## Tests and evaluation
+
+The tests need no OpenSearch, Ollama or API key, and GitHub Actions runs them on every pull request.
+
+```powershell
+pip install pytest
+python -m pytest
+```
+
+`eval/run_eval.py` measures retrieval: for each query in `eval/queries.json`, whether at least one patent you expect is in the top 5 results of keyword, semantic and hybrid search. The expected IDs are **left empty**, so there are no scores yet. To get them, list your indexed patents, write the IDs that answer each query into the file, then run it:
+
+```powershell
+python eval/run_eval.py --list
+python eval/run_eval.py
+```
+
+Choose the IDs by reading the patents, not by copying search results, or the score only measures that search. The IDs refer to your own collected data.
+
+---
+
 ## Project layout
 
 ```
@@ -187,6 +207,8 @@ helper.py                SerpAPI helpers
 dev.ipynb                Early experiments
 docker-compose.yml       OpenSearch and OpenSearch Dashboards
 tests/                   Tests that need no OpenSearch or Ollama
+eval/                    Test queries and the retrieval hit rate script
+.github/workflows/       Runs the tests on pull requests
 assets/                  Screenshots
 ```
 
@@ -201,10 +223,11 @@ This is a prototype. What is built is described above. What is planned next:
 - [x] Replace the placeholder trend tool with real counts from OpenSearch (patents per year, per company, per sub-topic)
 - [x] Let the agents call SerpAPI, with a limit, when the index has too little data on a topic
 - [x] Let the retriever check its own results and rewrite its query, with a check of forecasts against patent IDs and figures
-- [ ] Add a small retrieval evaluation and run the tests in CI
+- [x] Run the tests in CI
+- [ ] Retrieval evaluation: the script is ready, the expected patent IDs are not filled in yet
 - [ ] Add a small sample dataset so the project runs without a SerpAPI key
 
-Run the tests with `pip install pytest` and then `python -m pytest`.
+
 
 ---
 
