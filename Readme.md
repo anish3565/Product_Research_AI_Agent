@@ -1,10 +1,10 @@
 # Product Research AI Agent: Agentic RAG & Patent Intelligence
 
-A research assistant for patent data. It searches a patent collection by keyword, by meaning, or both, and has a team of four agents that turns search results into a trend analysis and a forecast of where a technology is heading. It is meant for R&D and product teams exploring a technology area.
+A research assistant for patent data. It searches a patent collection by keyword, by meaning, or both, and has a team of four agents that turn search results into a trend analysis and a forecast of where a technology is heading. It is meant for R&D and product teams exploring a technology area.
 
-It runs on your own machine: local models through Ollama, search through OpenSearch in Docker. It has a command-line menu and a Streamlit app.
+Search runs on your own machine with OpenSearch in Docker and embeddings through Ollama. The agents use a local Ollama model by default, or a hosted model if you set one. It has a command-line menu and a Streamlit app.
 
-> **Current state:** data ingestion, search and both apps work. The four-agent report **does not finish** yet with the local model tested (`llama3.2:3b`).
+> **Current state:** data ingestion and search work. The four-agent report finishes with a hosted model (tested with `gemini/gemini-3.5-flash-lite`). It did **not** finish with the local model tested (`llama3.2:3b`). Nothing checks the report yet: it can state things the patents do not support.
 
 ---
 
@@ -12,6 +12,8 @@ It runs on your own machine: local models through Ollama, search through OpenSea
 
 - **Three ways to search** a patent index: keyword, semantic (vector) and hybrid (both together).
 - **Four-agent analysis** with CrewAI: a research plan, patent retrieval, trend analysis and an innovation forecast for a research area you type in, for example "Lithium Battery".
+- **Trend counts:** patents per year, per company, per CPC code and per sub-topic, counted by OpenSearch and not by a model.
+- **Fetching during a run:** the retriever can download a few more patents when the index has too few, within a call limit.
 - **Step-by-step exploration:** repeats a keyword search, adding the top result's title to the query each round.
 - **Data collection:** pulls patent records and their citations from Google Patents through SerpAPI and saves them as JSON.
 - **Two interfaces:** a CLI menu and a Streamlit app. Both can save the analysis report as a text file.
@@ -28,26 +30,28 @@ flowchart LR
     B -->|abstract + embedding| C[(OpenSearch index: patents)]
     C --> D[patent_search_tools.py<br/>keyword, semantic, hybrid]
     D --> U[CLI or Streamlit search]
-    C --> T[Agent search tools<br/>keyword match on abstracts]
-    T --> E[Director → Retriever → Analyst → Forecaster]
+    D --> E[Director → Retriever → Analyst → Forecaster]
+    C --> T[patent_trends.py<br/>counts]
+    T --> E
+    A -->|patent_fetcher.py, capped| C
     E --> G[Report]
 ```
 
 1. `information_collector.py` fetches patent records and citations from SerpAPI and saves them as JSON.
 2. `ingestion.py` reads the JSON files, creates an embedding for each abstract (`nomic-embed-text:v1.5` through Ollama) and indexes them in OpenSearch.
-3. `patent_search_tools.py` provides keyword, semantic and hybrid search for the two apps.
-4. `patent_crew.py` builds the agent team. Its own search tools use keyword search only. The four tasks run one after another, with no step that checks the result.
+3. `patent_search_tools.py` provides keyword, semantic and hybrid search for the apps and the agents. Hybrid search runs both and merges the two lists by rank.
+4. `patent_crew.py` builds the agent team and its tools. The four tasks run one after another, with no step that checks the result.
 
 ### The agent team
 
-| Agent | Task it is given |
-|---|---|
-| Research Director | Define the scope: key technology areas, time period (last 3 years), aspects to analyze |
-| Patent Retriever | Search the index and summarize what it finds, grouped by sub-technology |
-| Patent Data Analyst | Look for growing and declining areas, key companies and emerging sub-technologies |
-| Innovation Forecaster | Predict likely breakthroughs for the next 2 to 3 years and R&D directions, with reasons |
+| Agent | Task it is given | Tools |
+|---|---|---|
+| Research Director | Define the scope: key technology areas, time period (last 3 years), aspects to analyze | trend counts |
+| Patent Retriever | Search the index and summarize what it finds, grouped by sub-technology | keyword, semantic and hybrid search; fetch more patents |
+| Patent Data Analyst | Look for growing and declining areas, key companies and emerging sub-technologies | trend counts, hybrid search |
+| Innovation Forecaster | Predict likely breakthroughs for the next 2 to 3 years and R&D directions, with reasons | none |
 
-All four agents share the Ollama model you pick at run time and the same three tools. One of them, the trend tool, is a placeholder that returns its input.
+All four agents share one model. Which tools an agent actually calls is up to the model.
 
 ---
 
@@ -95,6 +99,16 @@ SERP_API_KEY=
 
 Git ignores this file. Never commit it.
 
+Optional settings for the same file:
+
+| Name | What it does |
+|---|---|
+| `AGENT_MODEL` | Runs the agents on a hosted model, for example `gemini/gemini-3.5-flash-lite`. Without it they use the Ollama model you pick. |
+| `GEMINI_API_KEY` | Needed when `AGENT_MODEL` is a Gemini model. |
+| `SERPAPI_MAX_CALLS` | The most SerpAPI calls one analysis run may make to fetch patents. Default 6. |
+
+With a hosted model, prompts that contain patent text are sent to that provider. Ollama still has to be running. Groq models have not been tried.
+
 ```powershell
 # 5. Collect and index patents
 python information_collector.py   # asks for a query and a folder; use "results" as the folder
@@ -107,7 +121,10 @@ streamlit run streamlit_app.py    # web app
 
 Notes:
 - `information_collector.py` has not been tested in this setup. It makes one API call for the search, one per patent found and one per patent each of them cites, which can use a large part of a free SerpAPI quota in one run.
-- `ingestion.py` deletes and recreates the `patents` index every time it runs.
+- `ingestion.py` deletes and recreates the `patents` index every time it runs. If your index was built before company names and CPC codes were stored, run it again, or the trend counts for them will be empty.
+- Company names are grouped by dropping legal endings ("Co Ltd", "GmbH") and "Hong Kong". Other spellings of one company are counted separately.
+- A sub-topic counts a patent only if its abstract contains all the words of the topic.
+- The fetch tool takes the results in the order Google Patents returns them, so some may be off topic, and it does not limit them by date. What it downloads is saved in `results/`.
 - On Windows, `ingestion.py` fails with `UnicodeEncodeError` if its output is redirected to a file. Set `$env:PYTHONIOENCODING = "utf-8"` first. A normal terminal is fine.
 - OpenSearch is expected on `localhost:9200` and Ollama on `localhost:11434`. The compose file turns OpenSearch security off, so keep it on your own machine.
 - The apps suggest `llama2:latest` by default. Enter `llama3.2:3b`, or another model you have pulled.
@@ -146,6 +163,8 @@ streamlit_app.py         Streamlit app
 patent_analyzer_app.py   Older CLI menu (its embedding status check fails on a wrong import)
 patent_crew.py           Agents, tasks and the CrewAI pipeline
 patent_search_tools.py   Keyword, semantic, hybrid and iterative search
+patent_trends.py         Trend counts with OpenSearch aggregations
+patent_fetcher.py        Capped SerpAPI fetch used by the agents
 information_collector.py Fetches patents and citations from SerpAPI
 ingestion.py             Embeds abstracts and indexes them in OpenSearch
 opensearch_client.py     Connection and index mapping
@@ -153,6 +172,7 @@ embeddings.py            Embeddings through Ollama
 helper.py                SerpAPI helpers
 dev.ipynb                Early experiments
 docker-compose.yml       OpenSearch and OpenSearch Dashboards
+tests/                   Tests that need no OpenSearch or Ollama
 assets/                  Screenshots
 ```
 
@@ -163,12 +183,14 @@ assets/                  Screenshots
 This is a prototype. What is built is described above. What is planned next:
 
 - [ ] Get the agent report to finish reliably with a local model
-- [ ] Give the agents the semantic and hybrid search, not just keyword search
-- [ ] Replace the placeholder trend tool with real counts from OpenSearch (patents per year, per sub-topic)
+- [x] Give the agents keyword, semantic and hybrid search
+- [x] Replace the placeholder trend tool with real counts from OpenSearch (patents per year, per company, per sub-topic)
+- [x] Let the agents call SerpAPI, with a limit, when the index has too little data on a topic
 - [ ] Let the retriever check its own results and rewrite its query, with a reviewer step that checks forecasts against patent IDs
-- [ ] Let the agents call SerpAPI when the index has too little data on a topic
-- [ ] Add tests and a small retrieval evaluation
+- [ ] Add a small retrieval evaluation and run the tests in CI
 - [ ] Add a small sample dataset so the project runs without a SerpAPI key
+
+Run the tests with `pip install pytest` and then `python -m pytest`.
 
 ---
 
