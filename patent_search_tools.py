@@ -139,9 +139,10 @@ def hybrid_search(query_text, top_k=20):
         print(warning)
     return hits
 
-def iterative_search(query_text, refinement_steps=3, top_k=20):
+def title_expansion_search(query_text, refinement_steps=3, top_k=20):
+    """Keyword search repeated, adding the top result's title to the query."""
     if not query_text:
-        print("Iterative search error: query_text is empty.")
+        print("Title expansion search error: query_text is empty.")
         return []
     client = get_opensearch_client("localhost", 9200)
     index_name = "patents"
@@ -172,7 +173,7 @@ def iterative_search(query_text, refinement_steps=3, top_k=20):
             current_query += f" {top_result['_source'].get('title', '')}"
 
         except Exception as e:
-            print(f"Iterative search error at step {i}: {e}")
+            print(f"Title expansion search error at step {i}: {e}")
             break
 
     return all_results or []

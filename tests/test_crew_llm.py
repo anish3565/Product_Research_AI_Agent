@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from datetime import date
 import os
 
@@ -9,6 +10,15 @@ import litellm
 import pytest
 
 import patent_crew
+
+
+def make_crew(model_name):
+    llm = patent_crew.create_llm(model_name)
+    agents = patent_crew.build_agents(llm, "Lithium Battery")
+    check = patent_crew.ForecastCheck(lambda: ((), ""))
+    analysis = patent_crew.create_analysis_crew(agents, "Lithium Battery", "", "", check)
+    planning = patent_crew.create_planning_crew(agents, "Lithium Battery")
+    return SimpleNamespace(agents=list(agents.values()), tasks=planning.tasks + analysis.tasks)
 
 
 @pytest.fixture(autouse=True)
@@ -27,7 +37,7 @@ def test_agents_use_the_ollama_chat_provider(monkeypatch, selected):
     monkeypatch.setattr(patent_crew, "check_ollama_availability", lambda: ["llama3.2:3b"])
     monkeypatch.setattr(patent_crew, "test_model", lambda name: True)
 
-    crew = patent_crew.create_patent_analysis_crew(selected, "Lithium Battery")
+    crew = make_crew(selected)
 
     assert {agent.llm.model for agent in crew.agents} == {"ollama_chat/llama3.2:3b"}
 
@@ -45,7 +55,7 @@ def sent_messages(monkeypatch, messages):
         )
 
     monkeypatch.setattr(litellm, "completion", fake_completion)
-    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    crew = make_crew("llama3.2:3b")
     crew.agents[0].llm.call(messages)
     return seen["messages"]
 
@@ -79,7 +89,7 @@ def test_agent_model_setting_picks_a_hosted_model_without_ollama(monkeypatch):
     monkeypatch.setattr(patent_crew, "check_ollama_availability", no_ollama)
     monkeypatch.setattr(patent_crew, "test_model", no_ollama)
 
-    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    crew = make_crew("llama3.2:3b")
 
     assert {agent.llm.model for agent in crew.agents} == {"gemini/some-model"}
 
@@ -97,7 +107,7 @@ def test_hosted_model_calls_are_retried(monkeypatch):
         )
 
     monkeypatch.setattr(litellm, "completion", fake_completion)
-    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    crew = make_crew("llama3.2:3b")
     crew.agents[0].llm.call([{"role": "user", "content": "task"}])
 
     assert seen["num_retries"] >= 3
@@ -107,7 +117,7 @@ def test_hosted_model_calls_are_retried(monkeypatch):
 def crew(monkeypatch):
     monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
     monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
-    return patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    return make_crew("llama3.2:3b")
 
 
 def test_each_agent_gets_only_the_tools_its_job_needs(crew):

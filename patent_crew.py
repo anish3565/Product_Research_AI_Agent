@@ -1,7 +1,9 @@
+import json
 import os
 import requests
 from datetime import date, datetime
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 from crewai import LLM, Agent, Crew, Task, Process
 from crewai.tools import BaseTool
 from dotenv import load_dotenv
@@ -14,6 +16,8 @@ from langchain_ollama import OllamaLLM
 from patent_fetcher import fetch_patents
 from patent_search_tools import search_patents
 from patent_trends import trend_report
+from research import MAX_TOPICS, research, sub_technologies
+from review import ForecastCheck, render_report, strip_think
 
 # Checking Ollama model availability
 def check_ollama_availability():
@@ -61,15 +65,19 @@ class LocalChatLLM(LLM):
                 *messages,
                 {"role": "user", "content": "Continue. Reply in the required format."},
             ]
-        return super().call(messages, *args, **kwargs)
+        reply = super().call(messages, *args, **kwargs)
+        return strip_think(reply) if isinstance(reply, str) else reply
 
 
-def format_search_results(mode, query, top_k, start_date=None, end_date=None):
+def format_search_results(mode, query, top_k, start_date=None, end_date=None,
+                          retrieved=None):
     """Search and describe the results as text for an agent."""
     try:
         hits, warning = search_patents(mode, query, top_k, start_date, end_date)
     except Exception as e:
         return f"Error searching patents: {str(e)}"
+    if retrieved is not None:
+        retrieved.add_hits(hits)
 
     formatted_results = []
     if warning:
@@ -90,12 +98,14 @@ def format_search_results(mode, query, top_k, start_date=None, end_date=None):
 # Custom tools by extending BaseTool from CrewAI
 class PatentSearchTool(BaseTool):
     mode: str = "hybrid"
+    retrieved: Any = None
 
     def _run(self, query: str = None, top_k: int = 10,
              start_date: Optional[str] = None, end_date: Optional[str] = None) -> str:
         if not query:
             return f"Error: No query provided to {self.name}."
-        return format_search_results(self.mode, query, top_k, start_date, end_date)
+        return format_search_results(self.mode, query, top_k, start_date, end_date,
+                                     self.retrieved)
 
 
 class KeywordSearchTool(PatentSearchTool):
@@ -125,6 +135,7 @@ class HybridSearchTool(PatentSearchTool):
 
 
 class AnalyzePatentTrendsTool(BaseTool):
+    retrieved: Any = None
     name: str = "analyze_patent_trends"
     description: str = (
         "Count indexed patents per year, per company and per CPC code. Pass "
@@ -135,7 +146,10 @@ class AnalyzePatentTrendsTool(BaseTool):
     def _run(self, topics: Optional[str] = None) -> str:
         wanted = [t.strip() for t in (topics or "").split(",") if t.strip()]
         try:
-            return trend_report(wanted)
+            report = trend_report(wanted)
+            if self.retrieved is not None:
+                self.retrieved.add_note(report)
+            return report
         except Exception as e:
             return f"Error analyzing trends: {str(e)}"
 
@@ -186,218 +200,224 @@ def prepare_ollama_model(model_name):
 
 
 # Agent setup
-def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithium Battery"):
-    """
-    Create a CrewAI crew for patent analysis, on Ollama unless AGENT_MODEL is set.
+class Retrieved:
+    """Everything retrieved during a run: what a forecast may cite and quote."""
 
-    Args:
-        model_name (str): name of the ollama model to be used
-        research_area (str): research area for analysis
-    
-    Returns:
-        Crew: A CrewAI crew instance configured for patent analysis
-    """
+    def __init__(self):
+        self.patents = {}
+        self.notes = []
 
-    # AGENT_MODEL, for example "gemini/<model name>" or "groq/<model name>",
-    # runs the agents on a hosted model. Without it they run on Ollama.
+    def add_hits(self, hits):
+        for hit in hits:
+            source = hit["_source"]
+            self.patents[source.get("patent_id")] = source
+
+    def add_note(self, text):
+        self.notes.append(text)
+
+    def data(self):
+        patents = [
+            f"{i}\n{s.get('publication_date')}\n{s.get('title')}\n{s.get('abstract')}"
+            for i, s in self.patents.items()
+        ]
+        return "\n".join(patents + self.notes)
+
+
+def create_llm(model_name):
+    """
+    The agents' model: AGENT_MODEL, for example "gemini/<model name>" or
+    "groq/<model name>", if it is set, and otherwise the Ollama model.
+    """
     load_dotenv()
     hosted_model = os.getenv("AGENT_MODEL")
     if hosted_model:
-        model_name = hosted_model
         # Hosted models reply 503 or 429 when busy.
-        options = {"num_retries": 5}
-    else:
-        model_name = prepare_ollama_model(model_name)
-        options = {}
+        return LocalChatLLM(model=hosted_model, temperature=0.2, num_retries=5)
+    return LocalChatLLM(model=prepare_ollama_model(model_name), temperature=0.2)
 
-    llm = LocalChatLLM(model=model_name, temperature=0.2, **options)
 
-    # Each agent gets only the tools its job needs.
-    keyword_search = KeywordSearchTool()
-    semantic_search = SemanticSearchTool()
-    hybrid_search_tool = HybridSearchTool()
-    trends = AnalyzePatentTrendsTool()
+def build_agents(llm, research_area, retrieved=None):
+    """The four agents. Each gets only the tools its job needs."""
+    keyword_search = KeywordSearchTool(retrieved=retrieved)
+    semantic_search = SemanticSearchTool(retrieved=retrieved)
+    hybrid_search_tool = HybridSearchTool(retrieved=retrieved)
+    trends = AnalyzePatentTrendsTool(retrieved=retrieved)
     fetch_more = FetchPatentsTool()
 
-    # Create agents
-    research_director = Agent(
-        role="Research Director",
-        goal=f"Coordinate research efforts and define the scope of patent analysis for {research_area}",
-        backstory="You are an experienced research director who specializes in technological innovation analysis.",
-        verbose=True,
-        allow_delegation=True,
-        llm=llm,
-        tools=[trends],
-    )
+    def agent(role, goal, backstory, tools):
+        return Agent(role=role, goal=goal, backstory=backstory, tools=tools, llm=llm,
+                     verbose=True, allow_delegation=False)
 
-    patent_retriever = Agent(
-        role="Patent Retriever",
-        goal=f"Find and retrieve the most relevant patents related to the research area: {research_area}",
-        backstory="You are a specialized patent researcher with expertise in information retrieval systems.",
-        verbose=True,
-        allow_delegation=False,
-        llm=llm,
-        tools=[keyword_search, semantic_search, hybrid_search_tool, fetch_more],
-    )
+    return {
+        "director": agent(
+            "Research Director",
+            f"Coordinate research efforts and define the scope of patent analysis for {research_area}",
+            "You are an experienced research director who specializes in technological innovation analysis.",
+            [trends],
+        ),
+        "retriever": agent(
+            "Patent Retriever",
+            f"Find and retrieve the most relevant patents related to the research area: {research_area}",
+            "You are a specialized patent researcher with expertise in information retrieval systems.",
+            [keyword_search, semantic_search, hybrid_search_tool, fetch_more],
+        ),
+        "analyst": agent(
+            "Patent Data Analyst",
+            f"Analyze patent data to identify trends, patterns, and emerging technologies in {research_area}",
+            "You are a data scientist specializing in patent analysis with years of experience in technology forecasting.",
+            [trends, hybrid_search_tool],
+        ),
+        "forecaster": agent(
+            "Innovation Forecaster",
+            f"Predict future innovations and technologies based on patent trends in {research_area}",
+            "You are an expert in technological forecasting with a track record of accurate predictions in emerging technologies.",
+            [],
+        ),
+    }
 
-    data_analyst = Agent(
-        role="Patent Data Analyst",
-        goal=f"Analyze patent data to identify trends, patterns, and emerging technologies in {research_area}",
-        backstory="You are a data scientist specializing in patent analysis with years of experience in technology forecasting.",
-        verbose=True,
-        allow_delegation=False,
-        llm=llm,
-        tools=[trends, hybrid_search_tool],
-    )
 
-    innovation_forecaster = Agent(
-        role="Innovation Forecaster",
-        goal=f"Predict future innovations and technologies based on patent trends in {research_area}",
-        backstory="You are an expert in technological forecasting with a track record of accurate predictions in emerging technologies.",
-        verbose=True,
-        allow_delegation=False,
-        llm=llm,
-        tools=[],
+def create_planning_crew(agents, research_area):
+    """The director breaks the research area into sub-technologies."""
+    task = Task(
+        description=f"""
+        Today is {date.today().isoformat()}.
+        Define the scope of a patent analysis for: {research_area}
+        List the {MAX_TOPICS} most important sub-technologies to research, each as a
+        short search phrase.
+        """,
+        expected_output='JSON only: {"sub_technologies": ["<phrase>"]}',
+        agent=agents["director"],
     )
+    return Crew(agents=[agents["director"]], tasks=[task], verbose=True,
+                process=Process.sequential, cache=False)
 
-    # Creating tasks with research_area injected
+
+def create_analysis_crew(agents, research_area, evidence, counts, check):
+    """Retrieval summary, trend analysis and a forecast that is checked."""
     today = f"Today is {date.today().isoformat()}."
+    material = f"""
+        Evidence, the patents retrieved for this run:
+{evidence}
+
+        Counts computed from the index:
+{counts}
+        """
+
     task1 = Task(
         description=f"""
         {today}
-        Define a research plan for the patents area: {research_area}
-        1. Key technology areas to focus on
-        2. Time periods for analysis (focus on last 3 years)
-        3. Specific technological aspects to analyze
-        """,
-        expected_output=f"A research plan for {research_area} with focus areas, time periods, and key technological aspects.",
-        agent=research_director,
+        Summarize the retrieved patents on {research_area}, grouped by sub-technology.
+        Search again only if a sub-technology is clearly missing.
+        {material}""",
+        expected_output="The key patents grouped by sub-technology, with their patent IDs.",
+        agent=agents["retriever"],
     )
 
     task2 = Task(
         description=f"""
         {today}
-        Using the research plan, retrieve patents related to {research_area} from the last 3 years.
-        Use the keyword, semantic and hybrid search tools to gather the data.
-        If they find too few relevant patents, fetch more and search again.
-        Focus on the most relevant and innovative patents.
-        Group patents by sub-technologies within {research_area}.
-        Provide a summary of the retrieved patents, including:
-        - Total number of patents found
-        - Key companies/assignees
-        - Main technological categories
-        """,
-        expected_output=f"""A comprehensive patent retrieval report for {research_area} containing:
-        - Summary of total patents found
-        - List of key patents grouped by sub-technology
-        - Analysis of top companies/assignees
-        - Overview of main technological categories
-        - List of the most innovative patents with summaries
-        """,
-        agent=patent_retriever,
-        dependencies=[task1],
+        Analyze the patent data on {research_area}: growing and declining areas,
+        key companies and emerging sub-technologies. Take every count from the
+        counts below or from the analyze_patent_trends tool. Do not count or
+        estimate numbers yourself.
+        {material}""",
+        expected_output="A trend analysis that cites patent IDs and only computed counts.",
+        agent=agents["analyst"],
     )
 
     task3 = Task(
         description=f"""
         {today}
-        Analyze the retrieved patent data for {research_area} to identify trends and patterns:
-        1. Identify growing vs. declining areas of innovation
-        2. Analyze technology evolution over time
-        3. Identify key companies and their focus areas
-        4. Determine emerging sub-technologies within {research_area}
-        5. Analyze patent claims to understand technological improvements
-        
-        Take every count from the analyze_patent_trends tool, passing your
-        sub-technologies as topics. Do not count or estimate numbers yourself.
-        Create a comprehensive analysis with specific trends, supported by data.
-        """,
-        expected_output=f"""A trend analysis report for {research_area} containing:
-        - Identification of growing vs. declining technology areas
-        - Timeline of technology evolution
-        - Company focus analysis
-        - Emerging sub-technologies list
-        - Technical improvement trends
-        - Data-backed conclusions on innovation patterns
-        """,
-        agent=data_analyst,
-        dependencies=[task2],
+        Forecast innovations in {research_area} for the next 2 to 3 years.
+        Every forecast must cite patent IDs from the evidence below. State no
+        percentage, quantity or other figure that does not appear in it.
+        {material}""",
+        expected_output=(
+            'JSON only: {"forecasts": [{"technology": "...", "reasoning": "...", '
+            '"evidence": ["<patent id>"], "confidence": "low|medium|high"}]}'
+        ),
+        agent=agents["forecaster"],
+        context=[task2],
+        guardrail=check.__call__,
+        max_retries=check.max_revisions,
     )
 
-    task4 = Task(
-        description=f"""
-        {today}
-        Based on the patent analysis, predict future innovations in {research_area}:
-        1. Identify technologies likely to see breakthroughs in the next 2-3 years
-        2. Recommend specific areas for R&D investment
-        3. Predict which companies are positioned to lead innovation
-        4. Identify potential disruptive technologies
-        5. Outline specific technical improvements likely to emerge
-        
-        Create a detailed forecast with specific technology predictions and justification.
-        """,
-        expected_output=f"""A future innovation forecast for {research_area} containing:
-        - Predicted breakthrough technologies for next 2-3 years
-        - Prioritized list of R&D investment areas
-        - Companies likely to lead future innovation
-        - Potential disruptive technologies and their impact
-        - Timeline of expected technical improvements
-        - Justification for all predictions based on patent data
-        """,
-        agent=innovation_forecaster,
-        dependencies=[task3],
+    names = ("retriever", "analyst", "forecaster")
+    return Crew(agents=[agents[n] for n in names], tasks=[task1, task2, task3],
+                verbose=True, process=Process.sequential, cache=False)
+
+
+def evidence_list(patents):
+    return "\n".join(
+        f"- {i} ({s.get('publication_date')}) {s.get('title')}: {s.get('abstract', '')[:300]}"
+        for i, s in patents.items()
     )
 
-    # Create the crew and enabling debugging
-    crew = Crew(
-        agents=[
-            research_director,
-            patent_retriever,
-            data_analyst,
-            innovation_forecaster,
-        ],
-        tasks=[task1, task2, task3, task4],
-        verbose=True,
-        process=Process.sequential,
-        cache=False,
-    )
 
-    return crew
-
-
-def run_patent_analysis(research_area, model_name="llama2:latest"):
+def run_patent_analysis(research_area, model_name="llama2:latest",
+                        save_dir="outputs/patent_analysis"):
     """
-    Run the patent analysis crew for the specified research area.
+    Run the patent analysis for the specified research area.
+
+    The report and a trace of the run are saved in save_dir.
 
     Args:
         research_area (str): The research area to analyze
-        model_name (str): Ollama model to use
+        model_name (str): Ollama model to use, unless AGENT_MODEL is set
 
     Returns:
         str: Analysis results
     """
+    trace = {"research_area": research_area, "sub_technologies": [], "searches": [],
+             "checks": [], "verified": False}
+    retrieved = Retrieved()
+    check = ForecastCheck(lambda: (retrieved.patents, retrieved.data()))
     try:
-        crew = create_patent_analysis_crew(model_name, research_area)
-        result = crew.kickoff(inputs={"research_area": research_area})
+        llm = create_llm(model_name)
+        trace["model"] = llm.model
+        agents = build_agents(llm, research_area, retrieved)
 
-        # Extract the string output from the CrewOutput object
-        if hasattr(result, "output"):
-            # CrewAI storing results in the 'output' attribute
-            return result.output
-        elif hasattr(result, "result"):
-            # Some versions might are using 'result'
-            return result.result
-        else:
-            # Converting to string
-            return str(result)
-    except Exception as e:
-        return (
-            f"Analysis failed: {str(e)}\n\nTroubleshooting tips:\n"
-            + "1. Make sure Ollama is running: 'ollama serve'\n"
-            + "2. Pull a compatible model: 'ollama pull llama2:latest' or 'ollama pull mistral'\n"
-            + "3. Check Ollama logs for errors\n"
-            + "4. Try a simpler model or reduce task complexity"
+        plan = create_planning_crew(agents, research_area).kickoff()
+        topics = sub_technologies(plan.raw, research_area)
+        trace["sub_technologies"] = topics
+
+        findings = research(
+            topics,
+            lambda query: search_patents("hybrid", query, 8)[0],
+            lambda prompt: llm.call([{"role": "user", "content": prompt}]),
         )
+        trace["searches"], trace["weak_topics"] = findings.log, findings.weak_topics
+
+        if not findings.patents:
+            report = (
+                f"# Innovation forecast: {research_area}\n\nNo relevant patents were "
+                "found in the index, so nothing was forecast. See the trace for the searches."
+            )
+        else:
+            retrieved.add_hits({"_source": s} for s in findings.patents.values())
+            counts = trend_report(topics)
+            retrieved.add_note(counts)
+            create_analysis_crew(agents, research_area, evidence_list(findings.patents),
+                                 counts, check).kickoff()
+            report = render_report(research_area, check, findings.weak_topics, counts)
+    except Exception as e:
+        report = (
+            f"Analysis failed: {str(e)}\n\nTroubleshooting tips:\n"
+            + "1. Make sure OpenSearch and Ollama are running\n"
+            + "2. Pull a compatible model, or set AGENT_MODEL\n"
+            + "3. See the trace in the outputs folder"
+        )
+        trace["error"] = str(e)
+
+    trace["checks"], trace["verified"] = check.history, check.verified
+    trace["retrieved"] = sorted(str(i) for i in retrieved.patents)
+    folder = Path(save_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"analysis_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    (folder / f"{name}.md").write_text(report, encoding="utf-8", newline="")
+    (folder / f"{name}_trace.json").write_text(json.dumps(trace, indent=2), encoding="utf-8")
+    return report
+
 
 if __name__ == "__main__":
     print("\n============================")
@@ -430,18 +450,5 @@ if __name__ == "__main__":
     # 4. Run the crew-based analysis
     result = run_patent_analysis(research_area, model_name)
 
-    # 5. Save results in organized folder
-    from pathlib import Path
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    save_dir = Path("outputs/patent_analysis")
-    save_dir.mkdir(parents=True, exist_ok=True)
-    file_path = save_dir / f"patent_analysis_{timestamp}.txt"
-
-    # Ensure result is string before writing
-    if not isinstance(result, str):
-        result = str(result)
-
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write(result)
-
-    print(f"\n✅ Analysis completed and saved to {file_path.resolve()}")
+    print(result)
+    print("\nReport and trace saved in outputs/patent_analysis")

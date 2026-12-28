@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 from opensearch_client import get_opensearch_client
 from patent_crew import run_patent_analysis, test_model, check_ollama_availability
-from patent_search_tools import hybrid_search, iterative_search, semantic_search, keyword_search
+from patent_search_tools import hybrid_search, title_expansion_search, semantic_search, keyword_search
 
 # Setup directories
 BASE_OUTPUT_DIR = "output"
@@ -124,10 +124,10 @@ def iterative_exploration():
         steps = 3
 
     try:
-        results = iterative_search(query, refinement_steps=steps)
+        results = title_expansion_search(query, refinement_steps=steps)
         display_patent_results(results, show_score=False)
     except Exception as e:
-        logging.exception("Iterative search error")
+        logging.exception("Title expansion search error")
         print(f"❌ Exploration error: {e}")
 
 # Option 4: System Status

@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 from opensearch_client import get_opensearch_client
 from patent_crew import run_patent_analysis
-from patent_search_tools import hybrid_search, iterative_search, semantic_search
+from patent_search_tools import hybrid_search, title_expansion_search, semantic_search
 
 
 def display_menu():
@@ -136,7 +136,7 @@ def iterative_exploration():
     print(f"\nExploring patents related to '{query}' with {steps} refinement steps...")
 
     try:
-        results = iterative_search(query, refinement_steps=steps)
+        results = title_expansion_search(query, refinement_steps=steps)
 
         # Display results
         print(f"\nFound {len(results)} results through iterative exploration:")

@@ -6,7 +6,7 @@ import requests
 from dotenv import load_dotenv
 
 from patent_crew import run_patent_analysis, test_model
-from patent_search_tools import keyword_search, semantic_search, hybrid_search, iterative_search
+from patent_search_tools import keyword_search, semantic_search, hybrid_search, title_expansion_search
 from opensearch_client import get_opensearch_client
 from embeddings import get_embedding
 
@@ -116,7 +116,7 @@ elif page == "Iterative Exploration":
     if st.button("Explore") and query:
         with st.spinner("Running iterative search..."):
             try:
-                results = iterative_search(query, refinement_steps=steps)
+                results = title_expansion_search(query, refinement_steps=steps)
                 st.success(f"Found {len(results)} results")
                 for r in results:
                     src = r.get("_source", {})
