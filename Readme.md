@@ -236,4 +236,4 @@ This is a prototype. What is built is described above. What is planned next:
 ## Author
 
 **Anish Tripathi**
-[GitHub](https://github.com/anish3565) · [LinkedIn](https://www.linkedin.com/in/anishtri) · [anish.tripathi.work@gmail.com](mailto:anish.tripathi.work@gmail.com)
+[GitHub](https://github.com/anish3565) · [LinkedIn](https://www.linkedin.com/in/anishtri)
