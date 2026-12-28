@@ -1,0 +1,102 @@
+import os
+
+# Keep CrewAI from sending telemetry while tests run.
+os.environ.setdefault("CREWAI_DISABLE_TELEMETRY", "true")
+os.environ.setdefault("OTEL_SDK_DISABLED", "true")
+
+import litellm
+import pytest
+
+import patent_crew
+
+
+@pytest.fixture(autouse=True)
+def ignore_local_settings(monkeypatch):
+    """Keep a developer's own .env and shell settings out of these tests."""
+    monkeypatch.delenv("AGENT_MODEL", raising=False)
+    monkeypatch.setattr(patent_crew, "load_dotenv", lambda: None, raising=False)
+
+
+@pytest.mark.parametrize(
+    "selected", ["llama3.2:3b", "ollama/llama3.2:3b", "ollama_chat/llama3.2:3b"]
+)
+def test_agents_use_the_ollama_chat_provider(monkeypatch, selected):
+    # The "ollama/" provider crashes in litellm 1.68.0 when the last message
+    # is from the assistant, which happens whenever CrewAI retries a reply.
+    monkeypatch.setattr(patent_crew, "check_ollama_availability", lambda: ["llama3.2:3b"])
+    monkeypatch.setattr(patent_crew, "test_model", lambda name: True)
+
+    crew = patent_crew.create_patent_analysis_crew(selected, "Lithium Battery")
+
+    assert {agent.llm.model for agent in crew.agents} == {"ollama_chat/llama3.2:3b"}
+
+
+def sent_messages(monkeypatch, messages):
+    """Send messages through the crew's model and return what reaches litellm."""
+    monkeypatch.setattr(patent_crew, "check_ollama_availability", lambda: ["llama3.2:3b"])
+    monkeypatch.setattr(patent_crew, "test_model", lambda name: True)
+    seen = {}
+
+    def fake_completion(**params):
+        seen.update(params)
+        return litellm.ModelResponse(
+            choices=[{"message": {"role": "assistant", "content": "ok"}}]
+        )
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    crew.agents[0].llm.call(messages)
+    return seen["messages"]
+
+
+def test_model_is_given_a_turn_when_the_conversation_ends_with_the_assistant(monkeypatch):
+    # Sent as is, the model treats its turn as finished and replies with nothing.
+    messages = [
+        {"role": "user", "content": "task"},
+        {"role": "assistant", "content": "that reply could not be parsed"},
+    ]
+
+    sent = sent_messages(monkeypatch, messages)
+
+    assert sent[:2] == messages
+    assert sent[-1]["role"] == "user"
+    assert len(messages) == 2  # CrewAI's own history is left alone
+
+
+def test_conversation_ending_with_the_user_is_sent_unchanged(monkeypatch):
+    messages = [{"role": "user", "content": "task"}]
+
+    assert sent_messages(monkeypatch, messages) == messages
+
+
+def test_agent_model_setting_picks_a_hosted_model_without_ollama(monkeypatch):
+    def no_ollama(*args):
+        raise AssertionError("Ollama should not be checked for a hosted model")
+
+    monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    monkeypatch.setattr(patent_crew, "check_ollama_availability", no_ollama)
+    monkeypatch.setattr(patent_crew, "test_model", no_ollama)
+
+    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+
+    assert {agent.llm.model for agent in crew.agents} == {"gemini/some-model"}
+
+
+def test_hosted_model_calls_are_retried(monkeypatch):
+    # Hosted models answer 503 or 429 when busy; one such reply ended a whole run.
+    monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    seen = {}
+
+    def fake_completion(**params):
+        seen.update(params)
+        return litellm.ModelResponse(
+            choices=[{"message": {"role": "assistant", "content": "ok"}}]
+        )
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    crew.agents[0].llm.call([{"role": "user", "content": "task"}])
+
+    assert seen["num_retries"] >= 3

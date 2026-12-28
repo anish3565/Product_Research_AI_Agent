@@ -1,8 +1,9 @@
 import os
 import requests
 from datetime import datetime
-from crewai import Agent, Crew, Task, Process
+from crewai import LLM, Agent, Crew, Task, Process
 from crewai.tools import BaseTool
+from dotenv import load_dotenv
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -41,6 +42,23 @@ def test_model(model_name):
         else:
             print(f"⚠️ Error testing model '{model_name}': {e}")
         return False
+
+class LocalChatLLM(LLM):
+    """
+    CrewAI model that never leaves the assistant with the last word.
+
+    CrewAI adds its feedback on an unusable reply as an assistant message. A
+    local model then treats its turn as finished and replies with nothing.
+    """
+
+    def call(self, messages, *args, **kwargs):
+        if isinstance(messages, list) and messages and messages[-1]["role"] == "assistant":
+            messages = [
+                *messages,
+                {"role": "user", "content": "Continue. Reply in the required format."},
+            ]
+        return super().call(messages, *args, **kwargs)
+
 
 def format_search_results(query, top_k, start_date=None, end_date=None):
     """Run hybrid search and describe the results as text for an agent."""
@@ -94,19 +112,8 @@ class AnalyzePatentTrendsTool(BaseTool):
         return f"Analysis of patent trends: {patents_data}"
 
 
-# Agent setup
-def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithium Battery"):
-    """
-    Create a CrewAI crew for patent analysis using Ollama.
-
-    Args:
-        model_name (str): name of the ollama model to be used
-        research_area (str): research area for analysis
-    
-    Returns:
-        Crew: A CrewAI crew instance configured for patent analysis
-    """
-
+def prepare_ollama_model(model_name):
+    """Check that Ollama can serve the model and return CrewAI's name for it."""
     # Checking if the model exists in Ollama
     available_models = check_ollama_availability()
     if not available_models:
@@ -118,11 +125,40 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
 
     print("Model found and tested successfully.")
 
-    # Fixing the model format by adding the 'ollama/' prefix
-    if not model_name.startswith("ollama/"):
-        model_name = f"ollama/{model_name}"
+    # CrewAI picks the LiteLLM provider from the prefix. "ollama_chat/" is used
+    # because "ollama/" crashes when the last message is from the assistant.
+    model_name = model_name.removeprefix("ollama/").removeprefix("ollama_chat/")
+    model_name = f"ollama_chat/{model_name}"
 
-    llm = OllamaLLM(model=model_name, temperature=0.2)
+    return model_name
+
+
+# Agent setup
+def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithium Battery"):
+    """
+    Create a CrewAI crew for patent analysis, on Ollama unless AGENT_MODEL is set.
+
+    Args:
+        model_name (str): name of the ollama model to be used
+        research_area (str): research area for analysis
+    
+    Returns:
+        Crew: A CrewAI crew instance configured for patent analysis
+    """
+
+    # AGENT_MODEL, for example "gemini/<model name>" or "groq/<model name>",
+    # runs the agents on a hosted model. Without it they run on Ollama.
+    load_dotenv()
+    hosted_model = os.getenv("AGENT_MODEL")
+    if hosted_model:
+        model_name = hosted_model
+        # Hosted models reply 503 or 429 when busy.
+        options = {"num_retries": 5}
+    else:
+        model_name = prepare_ollama_model(model_name)
+        options = {}
+
+    llm = LocalChatLLM(model=model_name, temperature=0.2, **options)
 
     # Creating tools using CrewAI's BaseTool subclasses
     tools = [
