@@ -1,0 +1,36 @@
+{
+  "queries": [
+    {
+      "query": "solid state electrolyte",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "silicon anode",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "preventing lithium plating during fast charging",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "battery pack heat management",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "pressure relief in a battery cell",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "lithium supplementing additive",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "stopping dendrites with a protective anode layer",
+      "expected_patent_ids": []
+    },
+    {
+      "query": "coated and uncoated portions of an electrode foil",
+      "expected_patent_ids": []
+    }
+  ]
+}
