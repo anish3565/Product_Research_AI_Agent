@@ -8,7 +8,7 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import OllamaLLM
 
-from opensearch_client import get_opensearch_client
+from patent_search_tools import search_patents_hybrid
 
 # Checking Ollama model availability
 def check_ollama_availability():
@@ -42,6 +42,29 @@ def test_model(model_name):
             print(f"⚠️ Error testing model '{model_name}': {e}")
         return False
 
+def format_search_results(query, top_k, start_date=None, end_date=None):
+    """Run hybrid search and describe the results as text for an agent."""
+    try:
+        hits, warning = search_patents_hybrid(query, top_k, start_date, end_date)
+    except Exception as e:
+        return f"Error searching patents: {str(e)}"
+
+    formatted_results = []
+    if warning:
+        formatted_results.append(f"Note: {warning}\n")
+    for i, hit in enumerate(hits):
+        source = hit["_source"]
+        formatted_results.append(
+            f"{i+1}. Title: {source.get('title', 'N/A')}\n"
+            f"   Date: {source.get('publication_date', 'N/A')}\n"
+            f"   Patent ID: {source.get('patent_id', 'N/A')}\n"
+            f"   Abstract: {source.get('abstract', 'N/A')[:200]}...\n"
+        )
+    if not hits:
+        formatted_results.append("No patents found.")
+    return "\n".join(formatted_results)
+
+
 # Custom tools by extending BaseTool from CrewAI
 class SearchPatentsTool(BaseTool):
     name: str = "search_patents"
@@ -50,28 +73,7 @@ class SearchPatentsTool(BaseTool):
     def _run(self, query: str = None, top_k: int = 20) -> str:
         if not query:
             return "Error: No query provided to SearchPatentsTool."
-        client = get_opensearch_client("localhost", 9200)
-        index_name = "patents"
-        search_query = {
-            "size": top_k,
-            "query": {"bool": {"must": [{"match": {"abstract": query}}]}},
-            "_source": ["title", "abstract", "publication_date", "patent_id"],
-        }
-        try:
-            response = client.search(index=index_name, body=search_query)
-            results = response["hits"]["hits"]
-            formatted_results = []
-            for i, hit in enumerate(results):
-                source = hit["_source"]
-                formatted_results.append(
-                    f"{i+1}. Title: {source.get('title', 'N/A')}\n"
-                    f"   Date: {source.get('publication_date', 'N/A')}\n"
-                    f"   Patent ID: {source.get('patent_id', 'N/A')}\n"
-                    f"   Abstract: {source.get('abstract', 'N/A')[:200]}...\n"
-                )
-            return "\n".join(formatted_results)
-        except Exception as e:
-            return f"Error searching patents: {str(e)}"
+        return format_search_results(query, top_k)
 
 class SearchPatentsByDateRangeTool(BaseTool):
     name: str = "search_patents_by_date_range"
@@ -80,39 +82,7 @@ class SearchPatentsByDateRangeTool(BaseTool):
     def _run(self, query: str = None, start_date: str = None, end_date: str = None, top_k: int = 30) -> str:
         if not query or not start_date or not end_date:
             return "Error: query, start_date, and end_date are required for SearchPatentsByDateRangeTool."
-        client = get_opensearch_client("localhost", 9200)
-        index_name = "patents"
-        search_query = {
-            "size": top_k,
-            "query": {
-                "bool": {
-                    "must": [{"match": {"abstract": query}}],
-                    "filter": [
-                        {
-                            "range": {
-                                "publication_date": {"gte": start_date, "lte": end_date}
-                            }
-                        }
-                    ],
-                }
-            },
-            "_source": ["title", "abstract", "publication_date", "patent_id"],
-        }
-        try:
-            response = client.search(index=index_name, body=search_query)
-            results = response["hits"]["hits"]
-            formatted_results = []
-            for i, hit in enumerate(results):
-                source = hit["_source"]
-                formatted_results.append(
-                    f"{i+1}. Title: {source.get('title', 'N/A')}\n"
-                    f"   Date: {source.get('publication_date', 'N/A')}\n"
-                    f"   Patent ID: {source.get('patent_id', 'N/A')}\n"
-                    f"   Abstract: {source.get('abstract', 'N/A')[:200]}...\n"
-                )
-            return "\n".join(formatted_results)
-        except Exception as e:
-            return f"Error searching patents: {str(e)}"
+        return format_search_results(query, top_k, start_date, end_date)
 
 class AnalyzePatentTrendsTool(BaseTool):
     name: str = "analyze_patent_trends"
