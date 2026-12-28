@@ -10,6 +10,13 @@ import pytest
 import patent_crew
 
 
+@pytest.fixture(autouse=True)
+def ignore_local_settings(monkeypatch):
+    """Keep a developer's own .env and shell settings out of these tests."""
+    monkeypatch.delenv("AGENT_MODEL", raising=False)
+    monkeypatch.setattr(patent_crew, "load_dotenv", lambda: None, raising=False)
+
+
 @pytest.mark.parametrize(
     "selected", ["llama3.2:3b", "ollama/llama3.2:3b", "ollama_chat/llama3.2:3b"]
 )
@@ -60,3 +67,17 @@ def test_conversation_ending_with_the_user_is_sent_unchanged(monkeypatch):
     messages = [{"role": "user", "content": "task"}]
 
     assert sent_messages(monkeypatch, messages) == messages
+
+
+def test_agent_model_setting_picks_a_hosted_model_without_ollama(monkeypatch):
+    def no_ollama(*args):
+        raise AssertionError("Ollama should not be checked for a hosted model")
+
+    monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    monkeypatch.setattr(patent_crew, "check_ollama_availability", no_ollama)
+    monkeypatch.setattr(patent_crew, "test_model", no_ollama)
+
+    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+
+    assert {agent.llm.model for agent in crew.agents} == {"gemini/some-model"}

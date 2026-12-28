@@ -3,6 +3,7 @@ import requests
 from datetime import datetime
 from crewai import LLM, Agent, Crew, Task, Process
 from crewai.tools import BaseTool
+from dotenv import load_dotenv
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
@@ -141,19 +142,8 @@ class AnalyzePatentTrendsTool(BaseTool):
         return f"Analysis of patent trends: {patents_data}"
 
 
-# Agent setup
-def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithium Battery"):
-    """
-    Create a CrewAI crew for patent analysis using Ollama.
-
-    Args:
-        model_name (str): name of the ollama model to be used
-        research_area (str): research area for analysis
-    
-    Returns:
-        Crew: A CrewAI crew instance configured for patent analysis
-    """
-
+def prepare_ollama_model(model_name):
+    """Check that Ollama can serve the model and return CrewAI's name for it."""
     # Checking if the model exists in Ollama
     available_models = check_ollama_availability()
     if not available_models:
@@ -169,6 +159,31 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
     # because "ollama/" crashes when the last message is from the assistant.
     model_name = model_name.removeprefix("ollama/").removeprefix("ollama_chat/")
     model_name = f"ollama_chat/{model_name}"
+
+    return model_name
+
+
+# Agent setup
+def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithium Battery"):
+    """
+    Create a CrewAI crew for patent analysis, on Ollama unless AGENT_MODEL is set.
+
+    Args:
+        model_name (str): name of the ollama model to be used
+        research_area (str): research area for analysis
+    
+    Returns:
+        Crew: A CrewAI crew instance configured for patent analysis
+    """
+
+    # AGENT_MODEL, for example "gemini/<model name>" or "groq/<model name>",
+    # runs the agents on a hosted model. Without it they run on Ollama.
+    load_dotenv()
+    hosted_model = os.getenv("AGENT_MODEL")
+    if hosted_model:
+        model_name = hosted_model
+    else:
+        model_name = prepare_ollama_model(model_name)
 
     llm = LocalChatLLM(model=model_name, temperature=0.2)
 
