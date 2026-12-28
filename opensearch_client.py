@@ -54,6 +54,10 @@ def create_index_if_not_exists(client, index_name):
                 "patent_id": {"type": "keyword"},
                 "pdf": {"type": "keyword"},
                 "token_count": {"type": "integer"},
+                "assignees": {"type": "keyword"},
+                "inventors": {"type": "keyword"},
+                "claims": {"type": "text"},
+                "cpc_codes": {"type": "keyword"},
                 "embedding": {
                     "type": "knn_vector",
                     "dimension": dimension,
