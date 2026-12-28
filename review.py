@@ -126,7 +126,7 @@ class ForecastCheck:
         )
 
 
-def render_report(research_area, check, weak_topics, counts):
+def render_report(research_area, check, weak_topics, counts, fetched=()):
     """The final report, built from the checked forecast and the computed counts."""
     lines = [f"# Innovation forecast: {research_area}", ""]
     if check.verified:
@@ -151,5 +151,7 @@ def render_report(research_area, check, weak_topics, counts):
     if weak_topics:
         lines += ["## Weak evidence", "Too few relevant patents were found for: "
                   + ", ".join(weak_topics), ""]
+    if fetched:
+        lines += [f"Patents downloaded during this run: {', '.join(fetched)}", ""]
     lines += ["## Counts computed from the index", "```", counts, "```"]
     return "\n".join(lines)

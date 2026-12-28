@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 import pytest
 import requests
@@ -22,11 +23,13 @@ class FakeSerpApi:
     def __init__(self, ids):
         self.ids = ids
         self.calls = []
+        self.params = []
         self.status = 200
         self.error = None
 
     def get(self, url, params=None, timeout=None):
         self.calls.append(url)
+        self.params.append(params)
         if self.error:
             raise self.error
         if url.endswith("/search"):
@@ -123,3 +126,33 @@ def test_limit_comes_from_the_environment(monkeypatch):
     monkeypatch.setenv("SERPAPI_MAX_CALLS", "4")
 
     assert FetchPatentsTool().calls_left == 4
+
+
+def test_one_fetch_leaves_part_of_the_run_limit_for_other_topics(world):
+    api, index, folder = world
+    tool = FetchPatentsTool(calls_left=6)
+
+    added, error = tool.fetch("anode")
+
+    assert added == ["P2", "P3"] and error is None
+    assert len(api.calls) == 3 and tool.calls_left == 3
+    assert tool.available()
+
+
+@pytest.mark.parametrize("calls_left, key", [(1, True), (6, False)])
+def test_fetching_is_unavailable_without_calls_or_a_key(world, monkeypatch, calls_left, key):
+    if not key:
+        monkeypatch.delenv("SERP_API_KEY")
+
+    assert not FetchPatentsTool(calls_left=calls_left).available()
+
+
+def test_search_is_limited_to_patents_published_in_the_last_three_years(world):
+    api, index, folder = world
+
+    FetchPatentsTool(calls_left=3)._run(query="anode")
+
+    kind, day = api.params[0]["after"].split(":")
+    age = (date.today() - date(int(day[:4]), int(day[4:6]), int(day[6:]))).days
+    assert kind == "publication"
+    assert 3 * 365 <= age <= 3 * 366

@@ -2,6 +2,7 @@
 import json
 import os
 import re
+from datetime import date, timedelta
 
 import requests
 
@@ -10,6 +11,8 @@ from opensearch_client import get_opensearch_client
 
 RESULTS_DIR = "results"
 SEARCH_URL = "https://serpapi.com/search"
+# The research plan covers the last 3 years.
+MAX_AGE_YEARS = 3
 
 
 def request_json(url, key, params=None):
@@ -35,7 +38,8 @@ def fetch_patents(query, max_calls):
     """
     Search Google Patents and index the results that are not indexed yet.
 
-    Citations are not followed.
+    Citations are not followed. Only patents published in the last
+    MAX_AGE_YEARS years are asked for.
 
     Args:
         query: search words.
@@ -49,11 +53,14 @@ def fetch_patents(query, max_calls):
         return [], 0, "SERP_API_KEY is not set, so no patents can be fetched."
 
     added, calls = [], 0
+    since = date.today() - timedelta(days=round(MAX_AGE_YEARS * 365.25))
     try:
         client = get_opensearch_client("localhost", 9200)
         calls += 1
         found = request_json(
-            SEARCH_URL, key, {"engine": "google_patents", "q": query, "num": 10}
+            SEARCH_URL, key,
+            {"engine": "google_patents", "q": query, "num": 10,
+             "after": f"publication:{since:%Y%m%d}"},
         ).get("organic_results", [])
 
         for result in found:
