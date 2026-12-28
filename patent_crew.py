@@ -182,10 +182,13 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
     hosted_model = os.getenv("AGENT_MODEL")
     if hosted_model:
         model_name = hosted_model
+        # Hosted models reply 503 or 429 when busy.
+        options = {"num_retries": 5}
     else:
         model_name = prepare_ollama_model(model_name)
+        options = {}
 
-    llm = LocalChatLLM(model=model_name, temperature=0.2)
+    llm = LocalChatLLM(model=model_name, temperature=0.2, **options)
 
     # Creating tools using CrewAI's BaseTool subclasses
     tools = [

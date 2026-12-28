@@ -81,3 +81,22 @@ def test_agent_model_setting_picks_a_hosted_model_without_ollama(monkeypatch):
     crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
 
     assert {agent.llm.model for agent in crew.agents} == {"gemini/some-model"}
+
+
+def test_hosted_model_calls_are_retried(monkeypatch):
+    # Hosted models answer 503 or 429 when busy; one such reply ended a whole run.
+    monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    seen = {}
+
+    def fake_completion(**params):
+        seen.update(params)
+        return litellm.ModelResponse(
+            choices=[{"message": {"role": "assistant", "content": "ok"}}]
+        )
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    crew = patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+    crew.agents[0].llm.call([{"role": "user", "content": "task"}])
+
+    assert seen["num_retries"] >= 3
