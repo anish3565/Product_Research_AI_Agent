@@ -138,7 +138,7 @@ Notes:
 - A sub-topic counts a patent only if its abstract contains all the words of the topic.
 - The figure check compares numbers as written. It cannot tell whether a number that does appear in the data is used correctly, and claims without numbers, such as "filings are accelerating", pass.
 - With `SERP_API_KEY` set, an analysis run can spend SerpAPI calls and add patents to your index and `results/`. The report and trace list what was downloaded.
-- Fetching takes the results in the order Google Patents returns them, so some may be off topic, and it does not limit them by date. What it downloads is saved in `results/`.
+- Fetching takes the results in the order Google Patents returns them, so some may be off topic. It asks only for patents published in the last 3 years. What it downloads is saved in `results/`.
 - On Windows, `ingestion.py` fails with `UnicodeEncodeError` if its output is redirected to a file. Set `$env:PYTHONIOENCODING = "utf-8"` first. A normal terminal is fine.
 - OpenSearch is expected on `localhost:9200` and Ollama on `localhost:11434`. The compose file turns OpenSearch security off, so keep it on your own machine.
 - The apps suggest `llama2:latest` by default. Enter `llama3.2:3b`, or another model you have pulled.

@@ -1,4 +1,5 @@
 import json
+from datetime import date
 
 import pytest
 import requests
@@ -22,11 +23,13 @@ class FakeSerpApi:
     def __init__(self, ids):
         self.ids = ids
         self.calls = []
+        self.params = []
         self.status = 200
         self.error = None
 
     def get(self, url, params=None, timeout=None):
         self.calls.append(url)
+        self.params.append(params)
         if self.error:
             raise self.error
         if url.endswith("/search"):
@@ -142,3 +145,14 @@ def test_fetching_is_unavailable_without_calls_or_a_key(world, monkeypatch, call
         monkeypatch.delenv("SERP_API_KEY")
 
     assert not FetchPatentsTool(calls_left=calls_left).available()
+
+
+def test_search_is_limited_to_patents_published_in_the_last_three_years(world):
+    api, index, folder = world
+
+    FetchPatentsTool(calls_left=3)._run(query="anode")
+
+    kind, day = api.params[0]["after"].split(":")
+    age = (date.today() - date(int(day[:4]), int(day[4:6]), int(day[6:]))).days
+    assert kind == "publication"
+    assert 3 * 365 <= age <= 3 * 366
