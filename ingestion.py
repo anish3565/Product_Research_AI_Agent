@@ -1,10 +1,54 @@
 import json
 import os
+import re
 
 import tiktoken
 
 from embeddings import get_embedding
 from opensearch_client import create_index_if_not_exists, get_opensearch_client
+
+
+# Legal endings and offices that split one company into several names.
+COMPANY_SUFFIX = re.compile(
+    r"(?:[\s,]+(?:co|ltd|limited|inc|corp|corporation|company|llc|gmbh|ag|kk|hong kong)\.?)+$",
+    re.IGNORECASE,
+)
+
+
+def company_name(assignee):
+    """'Acme Co Ltd' and 'Acme Hong Kong Ltd' are both 'Acme'."""
+    return COMPANY_SUFFIX.sub("", assignee).strip() or assignee
+
+
+def build_record(data):
+    """The document to index for one patent, as SerpApi returns it."""
+    title = data.get("title")
+    pdf = data.get("pdf")
+    publication_date = data.get("publication_date")
+    patent_id = data.get("search_parameters", {}).get("patent_id", None)
+    abstract = data.get("abstract", "")
+    token_count = len(
+        tiktoken.encoding_for_model("gpt-3.5-turbo").encode(abstract)
+    )
+    embedding = get_embedding(abstract)
+
+    return {
+        "title": title,
+        "pdf": pdf,
+        "publication_date": publication_date,
+        "patent_id": patent_id,
+        "abstract": abstract,
+        "token_count": token_count,
+        "assignees": sorted({company_name(a) for a in data.get("assignees", [])}),
+        "inventors": [i["name"] for i in data.get("inventors", []) if i.get("name")],
+        "claims": data.get("claims", []),
+        "cpc_codes": [
+            c["code"]
+            for c in data.get("classifications", [])
+            if c.get("leaf") and c.get("is_cpc")
+        ],
+        "embedding": embedding,
+    }
 
 
 def load_patent_data(dir_path):
@@ -26,30 +70,10 @@ def load_patent_data(dir_path):
     for file in all_files:
         if file.endswith(".json"):
             file_path = os.path.join(dir_path, file)
-            with open(file_path, "r") as f:
+            with open(file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
 
-            title = data.get("title")
-            pdf = data.get("pdf")
-            publication_date = data.get("publication_date")
-            patent_id = data.get("search_parameters", {}).get("patent_id", None)
-            abstract = data.get("abstract", "")
-            token_count = len(
-                tiktoken.encoding_for_model("gpt-3.5-turbo").encode(abstract)
-            )
-            embedding = get_embedding(abstract)
-
-            chunks.append(
-                {
-                    "title": title,
-                    "pdf": pdf,
-                    "publication_date": publication_date,
-                    "patent_id": patent_id,
-                    "abstract": abstract,
-                    "token_count": token_count,
-                    "embedding": embedding,
-                }
-            )
+            chunks.append(build_record(data))
 
     return chunks
 

@@ -1,3 +1,4 @@
+from datetime import date
 import os
 
 # Keep CrewAI from sending telemetry while tests run.
@@ -100,3 +101,28 @@ def test_hosted_model_calls_are_retried(monkeypatch):
     crew.agents[0].llm.call([{"role": "user", "content": "task"}])
 
     assert seen["num_retries"] >= 3
+
+
+@pytest.fixture
+def crew(monkeypatch):
+    monkeypatch.setenv("AGENT_MODEL", "gemini/some-model")
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-real-key")
+    return patent_crew.create_patent_analysis_crew("llama3.2:3b", "Lithium Battery")
+
+
+def test_each_agent_gets_only_the_tools_its_job_needs(crew):
+    tools = {agent.role: {tool.name.split()[-1] for tool in agent.tools} for agent in crew.agents}
+    search = {"search_patents_keyword", "search_patents_semantic", "search_patents_hybrid"}
+
+    assert tools == {
+        "Research Director": {"analyze_patent_trends"},
+        "Patent Retriever": search | {"fetch_more_patents"},
+        "Patent Data Analyst": {"analyze_patent_trends", "search_patents_hybrid"},
+        "Innovation Forecaster": set(),
+    }
+
+
+def test_every_task_states_todays_date(crew):
+    # Without it the model guessed which "last 3 years" were meant.
+    for task in crew.tasks:
+        assert date.today().isoformat() in task.description

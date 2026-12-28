@@ -1,15 +1,19 @@
 import os
 import requests
-from datetime import datetime
+from datetime import date, datetime
+from typing import Optional
 from crewai import LLM, Agent, Crew, Task, Process
 from crewai.tools import BaseTool
 from dotenv import load_dotenv
+from pydantic import Field
 
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import OllamaLLM
 
-from patent_search_tools import search_patents_hybrid
+from patent_fetcher import fetch_patents
+from patent_search_tools import search_patents
+from patent_trends import trend_report
 
 # Checking Ollama model availability
 def check_ollama_availability():
@@ -60,10 +64,10 @@ class LocalChatLLM(LLM):
         return super().call(messages, *args, **kwargs)
 
 
-def format_search_results(query, top_k, start_date=None, end_date=None):
-    """Run hybrid search and describe the results as text for an agent."""
+def format_search_results(mode, query, top_k, start_date=None, end_date=None):
+    """Search and describe the results as text for an agent."""
     try:
-        hits, warning = search_patents_hybrid(query, top_k, start_date, end_date)
+        hits, warning = search_patents(mode, query, top_k, start_date, end_date)
     except Exception as e:
         return f"Error searching patents: {str(e)}"
 
@@ -84,32 +88,80 @@ def format_search_results(query, top_k, start_date=None, end_date=None):
 
 
 # Custom tools by extending BaseTool from CrewAI
-class SearchPatentsTool(BaseTool):
-    name: str = "search_patents"
-    description: str = "Search for patents matching a query"
+class PatentSearchTool(BaseTool):
+    mode: str = "hybrid"
 
-    def _run(self, query: str = None, top_k: int = 20) -> str:
+    def _run(self, query: str = None, top_k: int = 10,
+             start_date: Optional[str] = None, end_date: Optional[str] = None) -> str:
         if not query:
-            return "Error: No query provided to SearchPatentsTool."
-        return format_search_results(query, top_k)
+            return f"Error: No query provided to {self.name}."
+        return format_search_results(self.mode, query, top_k, start_date, end_date)
 
-class SearchPatentsByDateRangeTool(BaseTool):
-    name: str = "search_patents_by_date_range"
-    description: str = "Search for patents in a specific date range"
 
-    def _run(self, query: str = None, start_date: str = None, end_date: str = None, top_k: int = 30) -> str:
-        if not query or not start_date or not end_date:
-            return "Error: query, start_date, and end_date are required for SearchPatentsByDateRangeTool."
-        return format_search_results(query, top_k, start_date, end_date)
+class KeywordSearchTool(PatentSearchTool):
+    mode: str = "keyword"
+    name: str = "search_patents_keyword"
+    description: str = (
+        "Find patents whose abstract contains the query words. Best for exact "
+        "terms and names. Dates are optional, as YYYY-MM-DD."
+    )
+
+
+class SemanticSearchTool(PatentSearchTool):
+    mode: str = "semantic"
+    name: str = "search_patents_semantic"
+    description: str = (
+        "Find patents close in meaning to the query, even with different words. "
+        "Dates are optional, as YYYY-MM-DD."
+    )
+
+
+class HybridSearchTool(PatentSearchTool):
+    name: str = "search_patents_hybrid"
+    description: str = (
+        "Find patents by both words and meaning. The best first choice. "
+        "Dates are optional, as YYYY-MM-DD."
+    )
+
 
 class AnalyzePatentTrendsTool(BaseTool):
     name: str = "analyze_patent_trends"
-    description: str = "Analyze patent trends in patent data"
+    description: str = (
+        "Count indexed patents per year, per company and per CPC code. Pass "
+        "topics as comma separated phrases, such as 'solid electrolyte, silicon "
+        "anode', to count each sub-topic too."
+    )
 
-    def _run(self, patents_data: str = None) -> str:
-        if not patents_data:
-            return "Error: No patent data provided to AnalyzePatentTrendsTool."
-        return f"Analysis of patent trends: {patents_data}"
+    def _run(self, topics: Optional[str] = None) -> str:
+        wanted = [t.strip() for t in (topics or "").split(",") if t.strip()]
+        try:
+            return trend_report(wanted)
+        except Exception as e:
+            return f"Error analyzing trends: {str(e)}"
+
+
+class FetchPatentsTool(BaseTool):
+    name: str = "fetch_more_patents"
+    description: str = (
+        "Download more patents from Google Patents and add them to the index. "
+        "Use only when searches find too few relevant patents. The number of "
+        "downloads in a run is limited."
+    )
+    # SerpApi calls left in this run.
+    calls_left: int = Field(default_factory=lambda: int(os.getenv("SERPAPI_MAX_CALLS", "6")))
+
+    def _run(self, query: str = None) -> str:
+        if not query:
+            return "Error: No query provided to fetch_more_patents."
+        if self.calls_left < 2:
+            return "The download limit for this run is reached. Work with the patents already found."
+        added, calls, error = fetch_patents(query, self.calls_left)
+        self.calls_left -= calls
+        if error:
+            return f"Error fetching patents: {error}"
+        if not added:
+            return "No new patents found. Search the existing ones instead."
+        return f"Added {len(added)} patents: {', '.join(added)}. Search again to read them."
 
 
 def prepare_ollama_model(model_name):
@@ -160,12 +212,12 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
 
     llm = LocalChatLLM(model=model_name, temperature=0.2, **options)
 
-    # Creating tools using CrewAI's BaseTool subclasses
-    tools = [
-        SearchPatentsTool(),
-        SearchPatentsByDateRangeTool(),
-        AnalyzePatentTrendsTool()
-    ]
+    # Each agent gets only the tools its job needs.
+    keyword_search = KeywordSearchTool()
+    semantic_search = SemanticSearchTool()
+    hybrid_search_tool = HybridSearchTool()
+    trends = AnalyzePatentTrendsTool()
+    fetch_more = FetchPatentsTool()
 
     # Create agents
     research_director = Agent(
@@ -175,7 +227,7 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
         verbose=True,
         allow_delegation=True,
         llm=llm,
-        tools=tools
+        tools=[trends],
     )
 
     patent_retriever = Agent(
@@ -185,7 +237,7 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
         verbose=True,
         allow_delegation=False,
         llm=llm,
-        tools=tools,
+        tools=[keyword_search, semantic_search, hybrid_search_tool, fetch_more],
     )
 
     data_analyst = Agent(
@@ -195,7 +247,7 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
         verbose=True,
         allow_delegation=False,
         llm=llm,
-        tools=tools,
+        tools=[trends, hybrid_search_tool],
     )
 
     innovation_forecaster = Agent(
@@ -205,12 +257,14 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
         verbose=True,
         allow_delegation=False,
         llm=llm,
-        tools=tools,
+        tools=[],
     )
 
     # Creating tasks with research_area injected
+    today = f"Today is {date.today().isoformat()}."
     task1 = Task(
         description=f"""
+        {today}
         Define a research plan for the patents area: {research_area}
         1. Key technology areas to focus on
         2. Time periods for analysis (focus on last 3 years)
@@ -222,8 +276,10 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
 
     task2 = Task(
         description=f"""
+        {today}
         Using the research plan, retrieve patents related to {research_area} from the last 3 years.
-        Use the search_patents and search_patents_by_date_range tools to gather comprehensive data.
+        Use the keyword, semantic and hybrid search tools to gather the data.
+        If they find too few relevant patents, fetch more and search again.
         Focus on the most relevant and innovative patents.
         Group patents by sub-technologies within {research_area}.
         Provide a summary of the retrieved patents, including:
@@ -244,6 +300,7 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
 
     task3 = Task(
         description=f"""
+        {today}
         Analyze the retrieved patent data for {research_area} to identify trends and patterns:
         1. Identify growing vs. declining areas of innovation
         2. Analyze technology evolution over time
@@ -251,6 +308,8 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
         4. Determine emerging sub-technologies within {research_area}
         5. Analyze patent claims to understand technological improvements
         
+        Take every count from the analyze_patent_trends tool, passing your
+        sub-technologies as topics. Do not count or estimate numbers yourself.
         Create a comprehensive analysis with specific trends, supported by data.
         """,
         expected_output=f"""A trend analysis report for {research_area} containing:
@@ -267,6 +326,7 @@ def create_patent_analysis_crew(model_name="llama2:latest", research_area="Lithi
 
     task4 = Task(
         description=f"""
+        {today}
         Based on the patent analysis, predict future innovations in {research_area}:
         1. Identify technologies likely to see breakthroughs in the next 2-3 years
         2. Recommend specific areas for R&D investment

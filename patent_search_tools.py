@@ -54,48 +54,63 @@ def semantic_search(query_text, top_k=20):
 RRF_K = 60
 
 
-def search_patents_hybrid(query_text, top_k=20, start_date=None, end_date=None):
+def search_patents(mode, query_text, top_k=20, start_date=None, end_date=None):
     """
-    Run a keyword and a vector search and merge the two result lists by rank.
+    Search the patent index.
 
-    Keyword (BM25) scores have no upper limit while vector scores stay small,
-    so the lists are combined by position rather than by adding scores.
+    Args:
+        mode: "keyword", "semantic" or "hybrid". Hybrid runs both searches and
+            merges the two result lists by rank: keyword (BM25) scores have no
+            upper limit while vector scores stay small, so adding them would let
+            keywords dominate.
+        start_date, end_date: optional publication date limits.
 
     Returns:
-        tuple: (hits, warning). warning is None unless the vector search failed
-        and the hits come from keyword search alone.
+        tuple: (hits, warning). warning is None unless a hybrid search had to
+        fall back to keyword results.
 
     Raises:
-        Exception: if OpenSearch cannot be reached or the keyword search fails.
+        Exception: if the search, or the embedding a semantic search needs, fails.
     """
     client = get_opensearch_client("localhost", 9200)
 
-    filters = []
-    if start_date and end_date:
-        filters.append(
-            {"range": {"publication_date": {"gte": start_date, "lte": end_date}}}
-        )
-    # Each list is deeper than top_k so that agreement between them can surface.
+    limits = {}
+    if start_date:
+        limits["gte"] = start_date
+    if end_date:
+        limits["lte"] = end_date
+    filters = [{"range": {"publication_date": limits}}] if limits else []
+
+    # Hybrid lists are deeper than top_k so that agreement between them can surface.
     # The date filter is applied after the nearest-neighbour step, so go deeper still.
     depth = top_k * (10 if filters else 3)
 
-    def run(query):
+    def run(query, size):
         if filters:
             query = {"bool": {"must": [query], "filter": filters}}
         body = {
-            "size": depth,
+            "size": size,
             "query": query,
             "_source": ["title", "abstract", "publication_date", "patent_id"],
         }
         return client.search(index="patents", body=body)["hits"]["hits"]
 
-    ranked_lists = [run({"match": {"abstract": query_text}})]
+    def keyword(size):
+        return run({"match": {"abstract": query_text}}, size)
+
+    def semantic(size):
+        vector = get_embedding(query_text)
+        return run({"knn": {"embedding": {"vector": vector, "k": depth}}}, size)
+
+    if mode == "keyword":
+        return keyword(top_k), None
+    if mode == "semantic":
+        return semantic(top_k), None
+
+    ranked_lists = [keyword(depth)]
     warning = None
     try:
-        embedding = get_embedding(query_text)
-        ranked_lists.append(
-            run({"knn": {"embedding": {"vector": embedding, "k": depth}}})
-        )
+        ranked_lists.append(semantic(depth))
     except Exception as e:
         warning = f"Semantic search unavailable, keyword results only ({e})"
 
@@ -115,7 +130,7 @@ def hybrid_search(query_text, top_k=20):
         return []
 
     try:
-        hits, warning = search_patents_hybrid(query_text, top_k)
+        hits, warning = search_patents("hybrid", query_text, top_k)
     except Exception as e:
         print(f"Hybrid search error: {e}")
         return []
