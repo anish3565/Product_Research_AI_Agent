@@ -10,6 +10,12 @@ os.environ.setdefault("OTEL_SDK_DISABLED", "true")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+@pytest.fixture(autouse=True)
+def default_fetch_limit(monkeypatch):
+    """A developer's own SERPAPI_MAX_CALLS must not change what the tests see."""
+    monkeypatch.delenv("SERPAPI_MAX_CALLS", raising=False)
+
+
 def hit(patent_id, score=1.0):
     return {
         "_id": patent_id,
